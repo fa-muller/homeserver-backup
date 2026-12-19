@@ -5,6 +5,10 @@
 *.key
 *.pem
 secrets/
+submissions/
+
+# Local-only scratch folder, never pushed
+submissions/
 
 # Backup output and logs
 *.log
