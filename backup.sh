@@ -20,6 +20,7 @@ readonly RSYNC_DELETE_LIMIT=25
 readonly OUTPUT_FAILED=98
 readonly RSYNC_DELETE_LIMIT_MESSAGE='Deletions stopped due to --max-delete limit'
 readonly WORK_DIR_PREFIX=homeserver-backup
+readonly RENAMED_JOB_SUFFIX=.renamed
 readonly DROP_CACHES_FILE=/proc/sys/vm/drop_caches
 readonly NAME_PATTERN='^[a-z][a-z0-9_]*$'
 readonly DIR_NAME_PATTERN='^[A-Za-z0-9._-]+$'
@@ -28,8 +29,8 @@ readonly REQUIRED_SETTINGS=(SOURCES REQUIRED_MOUNTS DATABASES DRIVE_UUID DRIVE_L
   MOUNT_FSTYPE MOUNT_OPTIONS UNMOUNT_WHEN_DONE UNMOUNT_ATTEMPTS BACKUP_DIR_NAME LATEST_DIR_NAME
   LOGS_DIR_NAME INTERNAL_DIR_NAME DATABASES_DIR_NAME PERMISSIONS_DIR_NAME MARKER_FILE_NAME
   DAMAGED_DIR_SUFFIX TIMESTAMP_FORMAT VERIFY MAX_DELETIONS MIN_FREE_GB WORK_DIR LOCK_FILE
-  LOG_SAMPLE_LINES)
-readonly REQUIRED_TOOLS=(rsync find awk tee tr sort sed grep wc df date stat cp mv flock blkid
+  LOG_SAMPLE_LINES RENAME_UNSUPPORTED RENAME_REPLACEMENT RENAMED_DIR_NAME)
+readonly REQUIRED_TOOLS=(rsync find awk tee tr sort sed grep wc df date stat cp mv ln sha1sum flock blkid
   findmnt mountpoint mount umount mktemp sync tail sleep)
 
 # A name Windows cannot store: the NTFS driver refuses it (windows_names).
@@ -76,6 +77,23 @@ readonly AWK_REFUSED='
   if (unsupported(path)) print path
 }'
 
+# Prints each entry whose own name the drive refuses and whose folders above it are fine.
+# shellcheck disable=SC2016
+readonly AWK_REFUSED_ROOTS='
+/^(>f|cd)/ {
+  path = substr($0, width + 2)
+  sub(/\/$/, "", path)
+  count = split(path, parts, "/")
+  prefix = ""
+  for (i = 1; i <= count; i++) {
+    prefix = (i == 1) ? parts[1] : prefix "/" parts[i]
+    if (unsupported(parts[i])) {
+      if (!(prefix in seen)) { seen[prefix] = 1; print prefix }
+      break
+    }
+  }
+}'
+
 # shellcheck disable=SC2016
 readonly AWK_COPIED='
 /^>f/ {
@@ -114,6 +132,7 @@ internal_excludes=()
 job_options=()
 declare -A planned_deletions=()
 declare -A copy_recorded=()
+declare -A job_dest=()
 
 usage() {
   cat <<EOF
@@ -219,7 +238,7 @@ validate_config() {
     [[ -n ${!setting} ]] || die "setting $setting is empty"
   done
   for setting in BACKUP_DIR_NAME LATEST_DIR_NAME LOGS_DIR_NAME INTERNAL_DIR_NAME \
-    DATABASES_DIR_NAME PERMISSIONS_DIR_NAME MARKER_FILE_NAME DAMAGED_DIR_SUFFIX; do
+    DATABASES_DIR_NAME PERMISSIONS_DIR_NAME RENAMED_DIR_NAME MARKER_FILE_NAME DAMAGED_DIR_SUFFIX; do
     [[ ${!setting} =~ $DIR_NAME_PATTERN && ${!setting} != . && ${!setting} != .. ]] ||
       die "setting $setting must be a plain file name, got '${!setting}'"
   done
@@ -231,6 +250,9 @@ validate_config() {
   [[ $MOUNT_POINT == /?* && $WORK_DIR == /?* ]] || die "MOUNT_POINT and WORK_DIR must be absolute paths"
   [[ $VERIFY == changed || $VERIFY == full || $VERIFY == off ]] || die "VERIFY must be changed, full or off"
   [[ $UNMOUNT_WHEN_DONE == yes || $UNMOUNT_WHEN_DONE == no ]] || die "UNMOUNT_WHEN_DONE must be yes or no"
+  [[ $RENAME_UNSUPPORTED == yes || $RENAME_UNSUPPORTED == no ]] || die "RENAME_UNSUPPORTED must be yes or no"
+  [[ $RENAME_REPLACEMENT =~ ^[A-Za-z0-9_-]+$ ]] || die "RENAME_REPLACEMENT must consist of letters, digits, _ or -"
+  [[ $INTERNAL_DIR_NAME != *"$RENAMED_JOB_SUFFIX" ]] || die "INTERNAL_DIR_NAME must not end in $RENAMED_JOB_SUFFIX"
 
   ((${#SOURCES[@]} > 0)) || die "SOURCES is empty"
   for entry in "${SOURCES[@]}"; do
@@ -339,8 +361,13 @@ prepare_work_dir() {
   work_dir=$(mktemp -d "$WORK_DIR/$WORK_DIR_PREFIX.XXXXXX") || die "cannot create a work folder in $WORK_DIR"
   staging_dir=$work_dir/staging
   mkdir -- "$staging_dir" "$work_dir/empty" || die "cannot create folders in $work_dir"
+  local name
   job_names=("${source_names[@]}")
   job_paths=("${source_paths[@]}")
+  for name in "${source_names[@]}"; do
+    job_dest[$name]=$name
+  done
+  job_dest[$INTERNAL_DIR_NAME]=$INTERNAL_DIR_NAME
 }
 
 open_log() {
@@ -423,17 +450,187 @@ write_permissions() {
 }
 
 set_job_options() {
-  local name=$1 list="EXCLUDE_$1" pattern
+  local name=$1 source=${1%"$RENAMED_JOB_SUFFIX"} pattern list
   job_options=()
   if [[ $name == "$INTERNAL_DIR_NAME" ]]; then
     # Dumps and lists are rewritten every run; compare content so unchanged ones stay put.
     job_options=(--checksum "${internal_excludes[@]}")
     return 0
   fi
-  declare -p "$list" &>/dev/null || return 0
-  local -n patterns=$list
-  for pattern in "${patterns[@]}"; do
-    job_options+=("--exclude=$pattern")
+  list=EXCLUDE_$source
+  if declare -p "$list" &>/dev/null; then
+    local -n patterns=$list
+    for pattern in "${patterns[@]}"; do
+      job_options+=("--exclude=$pattern")
+    done
+  fi
+  if [[ $name == *"$RENAMED_JOB_SUFFIX" ]]; then
+    local -n rules=renamed_rules_$source
+    job_options+=(--copy-links "${rules[@]}")
+  elif declare -p "rename_excludes_$source" &>/dev/null; then
+    local -n excludes=rename_excludes_$source
+    job_options+=("${excludes[@]}")
+  fi
+}
+
+# rsync prints control characters in names as \#ooo. Sets REPLY to the real name.
+decode_rsync_name() {
+  local rest=$1 out='' before char
+  while [[ $rest == *'\#'[0-7][0-7][0-7]* ]]; do
+    before=${rest%%'\#'[0-7][0-7][0-7]*}
+    rest=${rest:${#before}+2}
+    printf -v char '%b' "\\0${rest:0:3}"
+    out+=$before$char
+    rest=${rest:3}
+  done
+  REPLY=$out$rest
+}
+
+# Sets REPLY to $1 quoted for an rsync pattern that contains wildcards.
+escape_pattern() {
+  REPLY=${1//\\/\\\\}
+  REPLY=${REPLY//\*/\\*}
+  REPLY=${REPLY//\?/\\?}
+  REPLY=${REPLY//\[/\\[}
+}
+
+# Sets REPLY to an rsync pattern matching exactly $1. Without wildcard
+# characters rsync compares literally and a backslash must stay as it is.
+exact_pattern() {
+  if [[ $1 == *['*?[']* ]]; then
+    escape_pattern "$1"
+  else
+    REPLY=$1
+  fi
+}
+
+# Sets REPLY to a name the drive accepts, derived from $1; unchanged if $1 is fine.
+safe_name() {
+  local name=$1 stem
+  name=${name//[<>:\"|?*\\]/$RENAME_REPLACEMENT}
+  name=${name//[$'\001'-$'\037']/$RENAME_REPLACEMENT}
+  while [[ $name == *[\ .] ]]; do
+    name=${name%?}
+  done
+  [[ -n $name ]] || name=$RENAME_REPLACEMENT
+  stem=${name%%.*}
+  if [[ ${stem^^} =~ ^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$ ]]; then
+    name=$RENAME_REPLACEMENT$name
+  fi
+  REPLY=$name
+}
+
+# Sets REPLY to the name $1 gets on the drive. $2 is the folder of the link
+# tree it goes into, $3 the server folder it comes from; a name already taken
+# in either gets a short hash of the original name appended.
+assign_name() {
+  local base=$1 link_parent=$2 server_parent=$3 hash stem extension=''
+  safe_name "$base"
+  [[ $REPLY != "$base" ]] || return 0
+  if [[ -e $link_parent/$REPLY || -L $link_parent/$REPLY || -e $server_parent/$REPLY || -L $server_parent/$REPLY ]]; then
+    hash=$(printf '%s' "$base" | sha1sum) || return 1
+    stem=$REPLY
+    if [[ $REPLY == ?*.* ]]; then
+      extension=.${REPLY##*.}
+      stem=${REPLY%.*}
+    fi
+    REPLY=$stem~${hash:0:6}$extension
+  fi
+}
+
+# Builds a tree of links that shows the entries of one source whose names the
+# drive refuses under names it accepts. Records the original names in $4 and
+# fills the rsync rules that keep the two copies of that source apart.
+build_renamed_tree() {
+  local name=$1 path=$2 tree=$3 map=$4
+  local root type inner entry parent base safe_parent safe_entry root_safe root_type prefix part
+  local -a parts
+  local -A safe_dir=()
+  local -n excludes=rename_excludes_$name rules=renamed_rules_$name
+  while IFS= read -r root; do
+    decode_rsync_name "$root"
+    root=$REPLY
+    root_safe=''
+    root_type=''
+    parent=''
+    [[ $root != */* ]] || parent=${root%/*}
+    mkdir -p -- "$tree/$parent" || return 1
+    while IFS= read -r -d '' type && IFS= read -r -d '' inner; do
+      entry=$root${inner:+/$inner}
+      parent=''
+      [[ $entry != */* ]] || parent=${entry%/*}
+      base=${entry##*/}
+      safe_parent=$parent
+      [[ -z $parent || -z ${safe_dir[k$parent]+set} ]] || safe_parent=${safe_dir[k$parent]}
+      [[ $type == d || $type == f ]] || continue
+      assign_name "$base" "$tree/$safe_parent" "$path/$parent" || return 1
+      safe_entry=${safe_parent:+$safe_parent/}$REPLY
+      if [[ $type == d ]]; then
+        mkdir -- "$tree/$safe_entry" || return 1
+        safe_dir[k$entry]=$safe_entry
+      else
+        ln -s -- "$path/$entry" "$tree/$safe_entry" || return 1
+      fi
+      if [[ -z $inner ]]; then
+        root_safe=$safe_entry
+        root_type=$type
+      fi
+      if [[ $REPLY != "$base" ]]; then
+        printf '%s\0%s\0' "$safe_entry" "$base" >>"$map" || return 1
+        printf '%s  <-  %s\n' "$safe_entry" "${entry@Q}" >>"$work_dir/renamed.$name.txt" || return 1
+      fi
+    done < <(find "$path/$root" -printf '%y\0%P\0')
+    [[ -n $root_safe ]] || continue
+
+    exact_pattern "$root"
+    excludes+=("--exclude=/$REPLY")
+    exact_pattern "$root_safe"
+    excludes+=("--exclude=/$REPLY")
+    prefix=''
+    IFS=/ read -r -a parts <<<"$root_safe"
+    for part in "${parts[@]:0:${#parts[@]}-1}"; do
+      prefix+=$part
+      exact_pattern "$prefix"
+      rules+=("--include=/$REPLY/")
+      prefix+=/
+    done
+    escape_pattern "$root_safe"
+    if [[ $root_type == d ]]; then
+      rules+=("--include=/$REPLY/***")
+    else
+      rules+=("--include=/$REPLY")
+    fi
+  done <"$work_dir/renamed.$name.roots"
+  rules+=("--exclude=*")
+}
+
+# Entries whose names the drive refuses are saved under an accepted name by a
+# second job per source, which copies them from a tree of links.
+prepare_renames() {
+  local index name path status
+  [[ $RENAME_UNSUPPORTED == yes ]] || return 0
+  mkdir -- "$staging_dir/$RENAMED_DIR_NAME" || die "cannot create the folder for the name lists"
+  for index in "${!source_names[@]}"; do
+    name=${source_names[index]}
+    path=${source_paths[index]}
+    set_job_options "$name"
+    status=0
+    rsync "${RSYNC_BASE_OPTIONS[@]}" "${job_options[@]}" --dry-run --out-format="$ITEMIZE_FORMAT" \
+      "$path/" "$work_dir/empty/" >"$work_dir/list.$name" 2>>"$log_file" || status=$?
+    rsync_status_ok "$status" "listing $name" || die "cannot list the entries of $name"
+    awk -v width="$ITEMIZE_WIDTH" "$AWK_UNSUPPORTED$AWK_REFUSED_ROOTS" "$work_dir/list.$name" \
+      >"$work_dir/renamed.$name.roots" || die "cannot evaluate the entries of $name"
+    [[ -s $work_dir/renamed.$name.roots ]] || continue
+
+    declare -ga "rename_excludes_$name" "renamed_rules_$name"
+    mkdir -- "$work_dir/renamed.$name" || die "cannot create a work folder for $name"
+    build_renamed_tree "$name" "$path" "$work_dir/renamed.$name" "$staging_dir/$RENAMED_DIR_NAME/$name.list" ||
+      die "could not prepare the entries of $name that need another name"
+    job_names+=("$name$RENAMED_JOB_SUFFIX")
+    job_paths+=("$work_dir/renamed.$name")
+    job_dest[$name$RENAMED_JOB_SUFFIX]=$name
+    log "$(count_lines "$work_dir/renamed.$name.txt") names in $name are not allowed on the drive; saved as (original after the arrow):"
+    log_list "$work_dir/renamed.$name.txt"
   done
 }
 
@@ -470,7 +667,7 @@ rsync_status_ok() {
 
 plan_job() {
   local name=$1 path=$2 status=0 deletions files bytes
-  local out=$work_dir/plan.$name target=$latest_dir/$name
+  local out=$work_dir/plan.$name target=$latest_dir/${job_dest[$name]}
   [[ -d $latest_dir ]] || target=$work_dir/empty
   set_job_options "$name"
   rsync "${RSYNC_BASE_OPTIONS[@]}" "${job_options[@]}" --dry-run --delete --stats \
@@ -527,15 +724,15 @@ rsync_logged() {
 }
 
 # The only function that changes latest/. Whatever it replaces or removes there
-# is moved into the given history folder; nothing is deleted. A history folder
-# must receive one mirror call per source at most: a second one could replace
-# a file the first one moved there.
+# is moved into the given history folder; nothing is deleted. Two calls into
+# the same history folder must cover different files: a second call could
+# replace a file the first one moved there.
 mirror() {
   local name=$1 path=$2 out=$3 history=$4
   shift 4
   rsync_logged "$out" "${RSYNC_BASE_OPTIONS[@]}" "$@" \
-    --backup --backup-dir="$history/$name" --out-format="$ITEMIZE_FORMAT" \
-    "$path/" "$latest_dir/$name/"
+    --backup --backup-dir="$history/${job_dest[$name]}" --out-format="$ITEMIZE_FORMAT" \
+    "$path/" "$latest_dir/${job_dest[$name]}/"
 }
 
 unverified_list() {
@@ -577,7 +774,7 @@ copy_job() {
     fail "cannot record the files to copy for $name on the drive"
     return 1
   }
-  log "copying $name: $path -> $latest_dir/$name"
+  log "copying $name: $path -> $latest_dir/${job_dest[$name]}"
   mirror "$name" "$path" "$work_dir/copy.$name" "$run_dir" "${job_options[@]}" \
     --delete --max-delete="$((planned_deletions[$name] + MAX_DELETIONS))" --stats || status=$?
   record_copied "$name"
@@ -601,7 +798,7 @@ drop_caches() {
 changed_during_run() {
   local path=$1 entry=${2%/} changed_at
   while :; do
-    if changed_at=$(stat --format=%Z -- "$path/$entry" 2>/dev/null); then
+    if changed_at=$(stat --dereference --format=%Z -- "$path/$entry" 2>/dev/null); then
       ((changed_at < copy_start)) || return 0
     elif [[ ! -e $path/$entry && ! -L $path/$entry ]]; then
       return 0
@@ -635,7 +832,7 @@ compare() {
   rm -f -- "$prefix.status"
   {
     if rsync "${RSYNC_BASE_OPTIONS[@]}" "${job_options[@]}" "$@" --dry-run \
-      --out-format="$ITEMIZE_FORMAT" "$path/" "$latest_dir/$name/" 2>>"$log_file"; then status=0; else status=$?; fi
+      --out-format="$ITEMIZE_FORMAT" "$path/" "$latest_dir/${job_dest[$name]}/" 2>>"$log_file"; then status=0; else status=$?; fi
     printf '%s\n' "$status" >"$prefix.status"
   } | awk -v width="$ITEMIZE_WIDTH" -v out="$prefix" "$AWK_UNSUPPORTED$AWK_CLASSIFY" || {
     fail "comparing $name: the result could not be evaluated"
@@ -826,6 +1023,9 @@ main() {
   else
     dump_databases
     write_permissions
+  fi
+  prepare_renames
+  if ((! dry_run)); then
     job_names+=("$INTERNAL_DIR_NAME")
     job_paths+=("$staging_dir")
   fi

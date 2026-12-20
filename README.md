@@ -13,6 +13,7 @@ server-backups/
     _backup/
       databases/*.sql     PostgreSQL dumps
       permissions/*.list  owners, modes and symlinks of every source entry
+      renamed/*.list      original names of entries saved under another name
   2026-12-19_231500/      what that run replaced or removed from latest/
   2026-12-19_231500_damaged/   only if a copy failed its checksum and was written again
   logs/                   one log per run, plus the lists of copies still to be checksummed
@@ -44,7 +45,7 @@ sudo ./backup.sh
 ```
 
 The dry run also works without the drive: it then shows what a first backup would copy and
-which names the drive would refuse.
+which entries would be saved under another name.
 
 Start long runs inside `tmux` or `screen` so a dropped SSH connection does not stop them. The
 script mounts the drive, runs, and unmounts it again; when it prints "safe to unplug", it is.
@@ -54,7 +55,8 @@ copied are checksummed by the next one.
 A run does this, in order:
 
 1. Checks that the sources are mounted and not empty, and that the drive is the expected one.
-2. Dumps the databases and records owners and modes.
+2. Dumps the databases, records owners and modes, and works out which names the drive
+   cannot store.
 3. Plans the copy. If more than `MAX_DELETIONS` items would leave `latest/`, it stops and asks
    for `--allow-deletions`. This catches an unmounted or damaged source before it empties
    `latest/` into history.
@@ -81,15 +83,30 @@ folder. If it fails again the run ends as failed, and the next run checks that f
 Run `full` now and then: `changed` cannot notice a file that went bad on the drive after it was
 verified.
 
+## Names the drive cannot store
+
+Windows, and therefore the drive, refuses names that contain `< > : " | ? * \` or control
+characters, that end in a space or dot, or that are reserved, such as `NUL`. With
+`RENAME_UNSUPPORTED="yes"` (the default) such a file or folder is saved under an accepted name:
+each refused character becomes `RENAME_REPLACEMENT` (`_`), trailing spaces and dots are
+dropped, and a reserved name gets the replacement in front. If that name is already taken in
+the same folder, a short code is added, as in `name~3fa9c2.txt`. Everything else stays where
+it is, so the entry sits in its usual folder in `latest/`.
+
+Each run lists these entries with their original names, and stores the original names in
+`latest/_backup/renamed/<source>.list`. `restore.sh` reads that list and puts the names back.
+History works for them like for any other file.
+
+With `RENAME_UNSUPPORTED="no"` such entries are left out and reported on every run.
+
 ## What is not copied
 
 - Paths listed under `EXCLUDE_<source>` in `backup.conf`.
-- Entries whose names Windows cannot store: names containing `< > : " | ? * \`, ending in a
-  space or dot, or reserved names such as `NUL`. The run warns and lists them in the log every
-  time until they are renamed on the server.
-- Names that are not valid UTF-8. The drive refuses these too, but they cannot be listed: the
-  run ends as failed and the log shows rsync's messages. Rename them, for example with `convmv`.
-- Symlinks, sockets and pipes. Symlinks are recorded in the permissions list.
+- Names that are not valid UTF-8. The drive refuses these too, and they cannot be renamed
+  automatically: the run ends as failed and the log shows rsync's messages. Rename them on the
+  server, for example with `convmv`.
+- Symlinks, sockets and pipes. Symlinks are recorded in the permissions list and recreated by
+  a restore.
 - Raw database folders should be excluded; the dumps replace them.
 
 Two more things to know: names that differ only in upper and lower case are both stored, but
@@ -98,22 +115,39 @@ from `latest/`, since it holds no data to keep.
 
 ## Restoring
 
-Copy what you need out of `latest/` (or an older version out of a timestamp folder) with any
-file manager.
+To get single files back, copy them out of `latest/` (or an older version out of a timestamp
+folder) with any file manager, on any computer.
 
-To put data back onto a Linux server with its original owners and modes:
+To put a whole source back onto a Linux server, mount the drive read-only and run `restore.sh`
+once per source:
 
 ```bash
-sudo cp -R /mnt/backup-drive/server-backups/latest/nvme/. /mnt/nvme/
-sudo ./restore-permissions.sh /mnt/backup-drive/server-backups/latest/_backup/permissions/nvme.list /mnt/nvme
+sudo mkdir -p /mnt/backup-drive
+sudo mount -t ntfs-3g -o ro /dev/sdX1 /mnt/backup-drive      # find the device with: sudo blkid
+sudo ./restore.sh /mnt/backup-drive/server-backups nvme /mnt/nvme
+sudo ./restore.sh /mnt/backup-drive/server-backups models /mnt/nvme/docker/homeagent/models
+sudo ./restore.sh /mnt/backup-drive/server-backups volumes /mnt/nvme/docker/data/volumes
 ```
 
-To restore a database into a fresh, empty container:
+It copies the files, checks that they arrived, gives renamed entries their original names
+back, and re-applies owners, modes and symlinks. It only reads the backup. The target folder
+must exist and be empty; `--overwrite` allows a folder that already holds files, whose
+versions are then replaced by the backed-up ones.
+
+The target must be a Linux filesystem such as ext4. A FAT, exFAT or NTFS target cannot hold
+owners, modes or symlinks, and FAT32 cannot hold files above 4 GB; the script warns about it.
+Note that `fdisk` may label a partition "W95 FAT32 (LBA)" although it holds ext4: that is only
+the partition table's type field. `lsblk -f` shows the real filesystem.
+
+To restore a database into a fresh, empty container, after the service's own folders are back:
 
 ```bash
 docker exec -i <container> sh -c 'psql -U "$POSTGRES_USER" -d postgres' \
   < /mnt/backup-drive/server-backups/latest/_backup/databases/<name>.sql
 ```
+
+`restore-permissions.sh LIST TARGET` does only the owners, modes and symlinks, for a copy made
+by hand.
 
 ## Development
 
@@ -125,5 +159,6 @@ docker run --rm --privileged -v "$PWD":/repo:ro homeserver-backup-test bash /rep
 ```
 
 The tests create a real NTFS volume in the container and run the script against it, including
-damaged writes, a missing drive, an unmounted source and a mass deletion. `inspect.sh ROOT`
+damaged writes, a missing drive, an unmounted source, a mass deletion and a full restore
+that must reproduce the source exactly. `inspect.sh ROOT`
 prints a read-only survey of a server, used to choose sources and exclusions.

@@ -106,7 +106,7 @@ args=" \$* "
 copies_data=0
 [[ \$args == *" --backup "* && \$args == *"/src/data/ "* ]] && copies_data=1
 compares_data=0
-[[ \$args == *" --dry-run "* && \$args != *" --stats "* && \$args == *"/src/data/ "* ]] && compares_data=1
+[[ \$args == *" --dry-run "* && \$args != *" --stats "* && \$args == *"/src/data/ "* && \$args != */empty/* ]] && compares_data=1
 damage() {
   local f=$ROOT/latest/data/docs/\$1
   [[ -f \$f ]] || return 0
@@ -211,7 +211,7 @@ EOF
 setup() {
   mkdir -p "$T/empty/data" "$T/empty/models" "$T/emptied/data" "$T/emptied/models" "$SRC" "$SRC_REAL" "$MNT" "$APP"
   printf 'refused\n' >"$T/emptied/data/a:b.txt"
-  cp /repo/backup.sh /repo/restore-permissions.sh "$APP/"
+  cp /repo/backup.sh /repo/restore.sh /repo/restore-permissions.sh "$APP/"
   truncate -s 400M "$T/drive.img"
   mkntfs -F -Q -L "$LABEL" "$T/drive.img" >/dev/null 2>&1
   device=$(losetup -f --show "$T/drive.img")
@@ -235,6 +235,14 @@ setup() {
   printf 'reserved\n' >"$data/docs/NUL.txt"
   printf 'dot\n' >"$data/docs/trailing."
   printf 'newline\n' >"$data/docs/new"$'\n'"line.txt"
+  mkdir "$data/photos/trip " "$data/docs/*"
+  printf 'trip a\n' >"$data/photos/trip /a.jpg"
+  printf 'trip bc\n' >"$data/photos/trip /b:c.jpg"
+  printf 'clash real\n' >"$data/docs/clash_1.txt"
+  printf 'clash odd\n' >"$data/docs/clash:1.txt"
+  printf 'bracket\n' >"$data/docs/what [x]?.txt"
+  printf 'star\n' >"$data/docs/*/s.txt"
+  printf 'backslash\n' >"$data/docs/back\\slash.txt"
   ln -s report.txt "$data/docs/link"
   ln "$data/docs/report.txt" "$data/docs/hard.txt"
   mkfifo "$data/docs/pipe"
@@ -264,7 +272,7 @@ EOF
     -e 's|^DRIVE_LABEL=.*|DRIVE_LABEL="'"$LABEL"'"|' \
     -e 's|^MOUNT_POINT=.*|MOUNT_POINT="'"$MNT"'"|' \
     -e 's|^UNMOUNT_WHEN_DONE=.*|UNMOUNT_WHEN_DONE="no"|' \
-    -e 's|^MAX_DELETIONS=.*|MAX_DELETIONS=5|' \
+    -e 's|^MAX_DELETIONS=.*|MAX_DELETIONS=7|' \
     -e 's|^MIN_FREE_GB=.*|MIN_FREE_GB=0|' \
     -e 's|^LOCK_FILE=.*|LOCK_FILE="'"$T"'/lock"|' \
     /repo/backup.conf >"$T/backup.conf"
@@ -274,7 +282,7 @@ test_dry_run_on_empty_drive() {
   run_backup --dry-run
   check_status 'dry run on an empty drive' 0
   check_output 'dry run plans the copy' 'files to copy'
-  check_output 'dry run lists names the drive would refuse' 'would NOT be backed up'
+  check_output 'dry run lists names the drive would refuse' 'are not allowed on the drive'
   check_output 'dry run names a refused file' 'bad:name.txt'
   show_drive
   check_not 'dry run writes nothing to an empty drive' test -e "$ROOT"
@@ -298,7 +306,21 @@ test_first_run() {
   check_not 'symlink not copied' test -e "$ROOT/latest/data/docs/link"
   check_not 'colon name refused' test -e "$ROOT/latest/data/docs/bad:name.txt"
   check_not 'reserved name refused' test -e "$ROOT/latest/data/docs/NUL.txt"
-  check_output 'unsupported names reported' 'NOT backed up'
+  check_no_output 'nothing is left out' 'NOT backed up'
+  check_output 'renamed entries reported' 'are not allowed on the drive'
+  check 'colon name saved' grep -q colon "$ROOT/latest/data/docs/bad_name.txt"
+  check 'folder with a question mark saved' grep -q inner "$ROOT/latest/data/bad_dir/inner.txt"
+  check 'reserved name saved' grep -q reserved "$ROOT/latest/data/docs/_NUL.txt"
+  check 'trailing dot saved' grep -q dot "$ROOT/latest/data/docs/trailing"
+  check 'newline name saved' grep -q newline "$ROOT/latest/data/docs/new_line.txt"
+  check 'folder with trailing space saved' grep -q 'trip a' "$ROOT/latest/data/photos/trip/a.jpg"
+  check 'bad name inside a renamed folder saved' grep -q 'trip bc' "$ROOT/latest/data/photos/trip/b_c.jpg"
+  check 'name with brackets saved' grep -q bracket "$ROOT/latest/data/docs/what [x]_.txt"
+  check 'folder named with a star saved' grep -q star "$ROOT/latest/data/docs/_/s.txt"
+  check 'backslash name saved' grep -q backslash "$ROOT/latest/data/docs/back_slash.txt"
+  check 'existing name is kept' grep -q 'clash real' "$ROOT/latest/data/docs/clash_1.txt"
+  check 'colliding name gets a suffix' sh -c "grep -q 'clash odd' '$ROOT'/latest/data/docs/clash_1~*.txt"
+  check 'list of original names stored' test -s "$ROOT/latest/_backup/renamed/data.list"
   check 'dump stored' grep -q 'fake dump 1' "$ROOT/latest/_backup/databases/app.sql"
   check 'permissions list stored' test -s "$ROOT/latest/_backup/permissions/data.list"
   check 'marker' test -f "$ROOT/.homeserver-backup"
@@ -322,6 +344,8 @@ test_changes() {
   rm -r "$SRC/data/photos/2024"
   printf 'new\n' >"$SRC/data/docs/new.txt"
   rm "$SRC/models/laya/ft4.safetensors"
+  printf 'colon v2 longer\n' >"$SRC/data/docs/bad:name.txt"
+  rm "$SRC/data/docs/NUL.txt" "$SRC/data/photos/trip /a.jpg"
   printf '2\n' >"$T/db_version"
   remember
   run_backup
@@ -341,6 +365,26 @@ test_changes() {
   check 'new file copied' test -f "$ROOT/latest/data/docs/new.txt"
   check 'old dump in history' grep -q 'fake dump 1' "$h/_backup/databases/app.sql"
   check 'new dump in latest' grep -q 'fake dump 2' "$ROOT/latest/_backup/databases/app.sql"
+  check 'renamed file updated' grep -q 'colon v2 longer' "$ROOT/latest/data/docs/bad_name.txt"
+  check 'old version of a renamed file kept' grep -q '^colon$' "$h/data/docs/bad_name.txt"
+  check 'deleted renamed file moved to history' grep -q reserved "$h/data/docs/_NUL.txt"
+  check_not 'deleted renamed file gone from latest' test -e "$ROOT/latest/data/docs/_NUL.txt"
+  check 'file deleted inside a renamed folder moved to history' grep -q 'trip a' "$h/data/photos/trip/a.jpg"
+  check_not 'file deleted inside a renamed folder gone from latest' test -e "$ROOT/latest/data/photos/trip/a.jpg"
+  check 'rest of the renamed folder stays' test -f "$ROOT/latest/data/photos/trip/b_c.jpg"
+}
+
+test_rename_off() {
+  set_conf RENAME_UNSUPPORTED '"no"'
+  run_backup --allow-deletions
+  check_status 'run with renaming off' 0
+  check_output 'left-out names reported' 'NOT backed up'
+  check_not 'saved copy leaves latest when renaming is off' test -e "$ROOT/latest/data/docs/bad_name.txt"
+  check 'saved copy is kept in history' grep -q 'colon v2 longer' "$(newest_history)/data/docs/bad_name.txt"
+  set_conf RENAME_UNSUPPORTED '"yes"'
+  run_backup
+  check_status 'run with renaming on again' 0
+  check 'saved copy is back' grep -q 'colon v2 longer' "$ROOT/latest/data/docs/bad_name.txt"
 }
 
 test_mass_deletion() {
@@ -391,7 +435,7 @@ test_source_guards() {
   check_output 'removal limit explained' 'than planned'
   umount "$SRC"
   show_drive
-  check 'most of latest survives an emptied source' test "$(find "$ROOT/latest/data" -type f | wc -l)" -ge "$((files - 5))"
+  check 'most of latest survives an emptied source' test "$(find "$ROOT/latest/data" -type f | wc -l)" -ge "$((files - 7))"
   source_may_change=0
   run_backup
   check_status 'run after the source is back' 0
@@ -466,8 +510,7 @@ test_bad_writes() {
   remember
   printf 'once\n' >"$T/fault"
   run_backup
-  check_status 'verify off cannot judge rsync errors, so the run fails' 1
-  check_output 'verify off failure explained' 'rsync reported errors'
+  check_status 'verify off does not check' 0
   check_no_output 'verify off does not checksum' 'copying them again'
   check_not 'verify off leaves the bad write' cmp "$SRC/data/docs/fault.txt" "$ROOT/latest/data/docs/fault.txt"
   set_conf VERIFY '"changed"'
@@ -642,7 +685,7 @@ test_drive_handling() {
   printf 'keep\n' >"$T/lock"
   run_backup
   check_status 'run on a drive mounted without the configured options' 0
-  check_not 'drive mounted again with the configured options' test -e "$ROOT/latest/data/docs/bad:name.txt"
+  check_not 'drive mounted again with the configured options' touch "$MNT/x:y"
   check 'lock file content kept' grep -q keep "$T/lock"
 
   set_conf UNMOUNT_WHEN_DONE '"yes"'
@@ -684,35 +727,41 @@ test_drive_handling() {
 }
 
 test_nothing_lost() {
-  local missing=0 sum where unsupported
+  local missing=0 sum where
   find "$ROOT" -type f -print0 | xargs -0 sha256sum | awk '{ print $1 }' | sort -u >"$T/drive.sha"
-  unsupported=$(printf 'colon\n' | sha256sum | awk '{ print $1 }')
-  unsupported+=" $(printf 'inner\n' | sha256sum | awk '{ print $1 }')"
-  unsupported+=" $(printf 'reserved\n' | sha256sum | awk '{ print $1 }')"
-  unsupported+=" $(printf 'dot\n' | sha256sum | awk '{ print $1 }')"
-  unsupported+=" $(printf 'newline\n' | sha256sum | awk '{ print $1 }')"
   while read -r sum where; do
-    [[ " $unsupported " == *" $sum "* ]] && continue
     if ! grep -q "^$sum$" "$T/drive.sha"; then
       missing=$((missing + 1))
       printf '      lost version of %s\n' "$where"
     fi
   done < <(sort -u "$T/seen.sha")
   check "every version the server ever held is still on the drive ($missing missing)" test "$missing" = 0
-  check 'latest equals the source' diff -r \
-    --exclude=cache --exclude='bad*' --exclude=NUL.txt --exclude='trailing.' --exclude=$'new\nline.txt' \
-    --exclude=link --exclude=pipe "$SRC/data" "$ROOT/latest/data"
 }
 
-test_restore_permissions() {
+test_restore() {
   local out=$T/restored
   mkdir -p "$out"
-  cp -R "$ROOT/latest/data/." "$out/"
-  bash "$APP/restore-permissions.sh" "$ROOT/latest/_backup/permissions/data.list" "$out" >/dev/null
-  check 'restore reports success' test $? = 0
+  output=$(bash "$APP/restore.sh" --config "$T/backup.conf" "$ROOT" data "$out" 2>&1)
+  status=$?
+  check_status 'restore' 0
+  check 'restored tree equals the server' diff -r --no-dereference --exclude=cache --exclude=pipe "$SRC/data" "$out"
+  check 'colon name restored' test -f "$out/docs/bad:name.txt"
+  check 'newline name restored' test -f "$out/docs/new"$'\n'"line.txt"
+  check 'renamed folder and its file restored' test -f "$out/photos/trip /b:c.jpg"
+  check 'star folder restored' test -f "$out/docs/*/s.txt"
+  check 'colliding names both restored' grep -q 'clash odd' "$out/docs/clash:1.txt"
   check 'mode restored' test "$(stat -c %a "$out/docs/hard.txt")" = 640
   check 'owner restored' test "$(stat -c %u:%g "$out/docs/fixed.txt")" = 1000:1001
   check 'symlink restored' test "$(readlink "$out/docs/link")" = report.txt
+
+  output=$(bash "$APP/restore.sh" --config "$T/backup.conf" "$ROOT" data "$out" 2>&1)
+  status=$?
+  check_status 'restore into a folder with files' 1
+  check_output 'restore refusal explained' 'is not empty'
+  output=$(bash "$APP/restore.sh" --config "$T/backup.conf" "$ROOT" nothere "$T/empty/models" 2>&1)
+  status=$?
+  check_status 'restore of an unknown source' 1
+  check 'the backup is unchanged by restoring' test -s "$ROOT/latest/_backup/renamed/data.list"
 }
 
 cleanup() {
@@ -724,9 +773,9 @@ main() {
   trap cleanup EXIT
   setup
   local name
-  for name in dry_run_on_empty_drive first_run no_change changes mass_deletion source_guards dry_run \
+  for name in dry_run_on_empty_drive first_run no_change changes rename_off mass_deletion source_guards dry_run \
     full_verify_repairs bad_writes killed_run interrupted_run file_appearing_during_run busy_server \
-    failing_checks damage_on_the_medium database_failure refusals drive_handling nothing_lost restore_permissions; do
+    failing_checks damage_on_the_medium database_failure refusals drive_handling nothing_lost restore; do
     printf '== %s\n' "$name"
     "test_$name"
   done

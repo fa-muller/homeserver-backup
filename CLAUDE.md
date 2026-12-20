@@ -19,8 +19,14 @@ Code is written on Windows and moved to the Pi through GitHub (`git pull` on the
     copying so an interrupted run is checked by the next one.
 - **Verification:** `VERIFY` is `changed` (default), `full` or `off`. The owner asked for an
   integrity and completeness check that can be switched off, and that nothing is ever deleted.
+- **Names Windows cannot store:** saved under an accepted name by default
+  (`RENAME_UNSUPPORTED`), with the original name recorded so `restore.sh` puts it back. The
+  owner asked for this after the first dry run reported 27 such names.
+- **Restore:** `restore.sh BACKUP_DIR SOURCE TARGET` rebuilds a source on a Linux filesystem
+  with original names, owners, modes and symlinks. The server's data disk is ext4, although
+  `fdisk` labels its partition "W95 FAT32 (LBA)".
 - **Open defaults, not yet confirmed by the owner:** the script mounts and unmounts the drive
-  itself; history is never pruned; names Windows cannot store are skipped and reported.
+  itself; history is never pruned.
 - **Source:** everything under `/mnt/nvme` on the Pi. Priority is photos, media and documents.
   Trained models (the fine-tuned Laya and later ones) are on the NVMe too; a deleted model must
   stay retrievable from history.

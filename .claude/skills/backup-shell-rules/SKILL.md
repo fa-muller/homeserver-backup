@@ -50,6 +50,11 @@ covers what is specific to this project. Where the two disagree, this file wins.
 - Names containing `< > : " | ? * \`, a trailing space or dot, or reserved names (`CON`, `NUL`,
   `COM1`...) cannot be opened on Windows. Mount with `windows_names` so the driver refuses them,
   and report every refusal in the log. A `:` under ntfs3 otherwise creates an alternate data stream.
+- Such entries are copied by a second job per source from a tree of links that shows them
+  under accepted names. The main job excludes both the original and the saved path; the second
+  job includes only the saved paths and excludes everything else, so its `--delete` cannot
+  touch the rest of `latest/`. An rsync pattern is matched literally unless it contains `*`,
+  `?` or `[`; only then does a backslash escape, so escape a name only in that case.
 - Never add `force` to mount a dirty volume. Stop and tell the user to run chkdsk on Windows.
 - Check any flag against `rsync --help` on the target before using it (`--mkpath` needs 3.2.3).
 
