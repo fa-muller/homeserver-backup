@@ -1,0 +1,7 @@
+shell=bash
+external-sources=true
+source-path=SCRIPTDIR
+enable=check-set-e-suppressed
+enable=quote-safe-variables
+enable=deprecate-which
+enable=avoid-nullary-conditions

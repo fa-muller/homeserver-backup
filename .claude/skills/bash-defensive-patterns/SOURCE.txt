@@ -1,0 +1,4 @@
+Vendored unmodified from https://github.com/wshobson/agents
+Path: plugins/shell-scripting/skills/bash-defensive-patterns
+Commit: ec7a90c03fcb6a453bf79e14de611b23d04c1c53
+License: MIT (see LICENSE)
