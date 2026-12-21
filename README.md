@@ -17,6 +17,7 @@ server-backups/
   2026-12-19_231500/      what that run replaced or removed from latest/
   2026-12-19_231500_damaged/   only if a copy failed its checksum and was written again
   logs/                   one log per run, plus the lists of copies still to be checksummed
+  time-machine/           only if you use time-machine.sh: the full state after a given run
 ```
 
 `latest/` is always the full copy. When a file changes or disappears on the server, the next run
@@ -115,6 +116,27 @@ With `RENAME_UNSUPPORTED="no"` such entries are left out and reported on every r
 Two more things to know: names that differ only in upper and lower case are both stored, but
 Windows can open only one of them; and an empty folder removed on the server just disappears
 from `latest/`, since it holds no data to keep.
+
+## Seeing the backup as it was at a date
+
+With the drive mounted, for example at `/mnt/backup-drive`:
+
+```bash
+sudo ./time-machine.sh /mnt/backup-drive/server-backups 2026-12-21
+sudo ./time-machine.sh /mnt/backup-drive/server-backups "2026-12-21 14:30"
+```
+
+This builds `time-machine/<run>/`, laid out like `latest/`, with every file as it was after the
+last run started by then. A date without a time means the end of that day; the name of a dated
+folder also works.
+The folder consists of hard links to files already on the drive, so it takes almost no space, and
+every computer shows them as ordinary files.
+
+- Copy files out before editing them. A hard link is the same file under a second name, so an edit
+  inside `time-machine/` also changes the backup.
+- You can delete a folder in `time-machine/` whenever you like; the backup keeps its files.
+- Keep `logs/`. Only the logs record which files a run added; the script refuses to guess if one
+  is missing.
 
 ## Restoring
 

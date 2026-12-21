@@ -65,6 +65,19 @@ source_state() {
   (cd "$SRC_REAL" && find . -printf '%P\t%s\t%T@\t%m\t%U:%G\t%l\n' | sort | sha256sum)
 }
 
+# Lists latest/ as each run leaves it, to compare the time machine with.
+record_state() {
+  local log
+  log=$(find "$ROOT/logs" -maxdepth 1 -name '[0-9]*.log' 2>/dev/null | sort | tail -n 1)
+  [[ -n $log ]] || return 0
+  log=${log##*/}
+  list_state "$ROOT/latest" >"$T/states/${log%.log}"
+}
+
+list_state() {
+  (cd "$1" && find . -type f -exec sha256sum {} + | sort)
+}
+
 # Runs a backup and checks that it left the server's own files alone.
 run_backup() {
   local before
@@ -73,6 +86,7 @@ run_backup() {
   output=$(bash "$APP/backup.sh" --config "$T/backup.conf" "$@" 2>&1)
   status=$?
   if ((source_may_change)) || [[ $before == "$(source_state)" ]]; then ok; else bad "the run changed the source ($*)"; fi
+  record_state
 }
 
 set_conf() {
@@ -209,9 +223,9 @@ EOF
 }
 
 setup() {
-  mkdir -p "$T/empty/data" "$T/empty/models" "$T/emptied/data" "$T/emptied/models" "$SRC" "$SRC_REAL" "$MNT" "$APP"
+  mkdir -p "$T/empty/data" "$T/empty/models" "$T/emptied/data" "$T/emptied/models" "$T/states" "$SRC" "$SRC_REAL" "$MNT" "$APP"
   printf 'refused\n' >"$T/emptied/data/a:b.txt"
-  cp /repo/backup.sh /repo/restore.sh /repo/restore-permissions.sh "$APP/"
+  cp /repo/backup.sh /repo/restore.sh /repo/restore-permissions.sh /repo/time-machine.sh "$APP/"
   truncate -s 400M "$T/drive.img"
   mkntfs -F -Q -L "$LABEL" "$T/drive.img" >/dev/null 2>&1
   device=$(losetup -f --show "$T/drive.img")
@@ -762,6 +776,89 @@ test_restore() {
   check 'the backup is unchanged by restoring' test -s "$ROOT/latest/_backup/renamed/data.list"
 }
 
+run_time_machine() {
+  output=$(bash "$APP/time-machine.sh" --config "$T/backup.conf" "$ROOT" "$1" 2>&1)
+  status=$?
+}
+
+# A copy that was found damaged after its run is shown repaired.
+was_damaged() {
+  local folder
+  for folder in "$ROOT"/*_damaged; do
+    [[ ! -e $folder/$1 ]] || return 0
+  done
+  return 1
+}
+
+test_time_machine() {
+  local before run line built newest compared=0 wrong=0 hidden
+  show_drive
+  before=$(list_state "$ROOT")
+  for run in "$T/states"/*; do
+    run_time_machine "${run##*/}"
+    built=${output##*: }
+    if ((status != 0)) || [[ ! -d $built ]]; then
+      wrong=$((wrong + 1))
+      printf '      %s: %s\n' "${run##*/}" "$output"
+      continue
+    fi
+    compared=$((compared + 1))
+    while IFS= read -r line; do
+      was_damaged "${line#*  ./}" || {
+        wrong=$((wrong + 1))
+        printf '      %s: %s\n' "${run##*/}" "$line"
+      }
+    done < <(comm -3 "$run" <(list_state "$built") | tr -d '\t')
+  done
+  check "the state after every run is rebuilt ($compared compared, $wrong differences)" test "$wrong" = 0
+  check 'enough states compared' test "$compared" -ge 15
+  check 'latest and history untouched' test "$before" = "$(list_state "$ROOT" | grep -v '  \./time-machine/')"
+  check 'files are links' test -z "$(find "$ROOT/time-machine" -type f -links 1)"
+
+  newest=$(find "$ROOT/time-machine" -mindepth 1 -maxdepth 1 | sort | tail -n 1)
+  run_time_machine "$(date +%F)"
+  check_status 'a day means its last run' 0
+  check_output 'a day finds the newest run' "already there: $newest"
+  run=$(basename "$newest")
+  run_time_machine "${run:0:10} ${run:11:2}:${run:13:2}"
+  check_output 'a time finds the run of that minute' "$newest"
+
+  run_time_machine 2001-01-01
+  check_status 'date before the first backup' 1
+  check_output 'date before the first backup explained' 'no backup yet'
+  for line in yesterday 2026-02-31 '2026-12-21 25:00' '../latest' ''; do
+    run_time_machine "$line"
+    check_status "bad date '$line'" 1
+  done
+
+  run=$(find "$ROOT/time-machine" -mindepth 1 -maxdepth 1 | sort | head -n 1)
+  hidden=$(basename "$(history_dirs | grep -v '_damaged$' | tail -n 1)").log
+  mkdir -p "$run.partial/junk"
+  rm -r "$run"
+  mv "$ROOT/logs/$hidden" "$T/$hidden"
+  run_time_machine "$(basename "$run")"
+  check_status 'missing log refused' 1
+  check_output 'missing log explained' 'is missing or incomplete'
+  mv "$T/$hidden" "$ROOT/logs/$hidden"
+  exec 9>>"$T/lock"
+  flock 9
+  run_time_machine "$(basename "$run")"
+  check_status 'refused during a backup' 1
+  check_output 'refusal during a backup explained' 'a backup is running'
+  exec 9>&-
+  run_time_machine "$(basename "$run")"
+  check_status 'built after a stopped attempt' 0
+  check_not 'leftovers of the stopped attempt are gone' test -e "$run/junk" -o -e "$run.partial"
+
+  before=$(list_state "$ROOT/time-machine")
+  printf 'changed after the states were built\n' >"$SRC/data/docs/report.txt"
+  rm "$SRC/data/docs/fixed.txt"
+  run_backup
+  check_status 'backup with states on the drive' 0
+  check 'that backup replaced and removed files' test -f "$(newest_history)/data/docs/fixed.txt" -a -f "$(newest_history)/data/docs/report.txt"
+  check 'a later backup leaves the states alone' test "$before" = "$(list_state "$ROOT/time-machine")"
+}
+
 cleanup() {
   umount /mnt/elsewhere "$MNT" "$SRC" "$SRC" 2>/dev/null
   [[ -z $device ]] || losetup -d "$device" 2>/dev/null
@@ -773,7 +870,7 @@ main() {
   local name
   for name in dry_run_on_empty_drive first_run no_change changes rename_off mass_deletion source_guards dry_run \
     full_verify_repairs bad_writes killed_run interrupted_run file_appearing_during_run busy_server \
-    failing_checks damage_on_the_medium database_failure refusals drive_handling nothing_lost restore; do
+    failing_checks damage_on_the_medium database_failure refusals drive_handling nothing_lost restore time_machine; do
     printf '== %s\n' "$name"
     "test_$name"
   done

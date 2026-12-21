@@ -64,6 +64,8 @@ UNMOUNT_ATTEMPTS=10
 BACKUP_DIR_NAME="server-backups"
 LATEST_DIR_NAME="latest"
 LOGS_DIR_NAME="logs"
+# Where time-machine.sh puts the folders it builds.
+TIME_MACHINE_DIR_NAME="time-machine"
 # Folder inside latest/ for database dumps and the permissions lists.
 INTERNAL_DIR_NAME="_backup"
 DATABASES_DIR_NAME="databases"

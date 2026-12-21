@@ -17,6 +17,11 @@ Code is written on Windows and moved to the Pi through GitHub (`git pull` on the
   - `<timestamp>_damaged/` appears only when a copy failed its checksum and was written again.
   - `logs/unverified-<source>.list` holds copies not yet checksummed; it is written before
     copying so an interrupted run is checked by the next one.
+- **Time machine:** `time-machine.sh BACKUP_DIR DATE` builds `time-machine/<run>/` from hard links:
+  the full state after the last run started by that date. The owner considered full dated
+  snapshots instead and kept the layout above. Dated folders do not record what a run added, only
+  its log does, so logs must never be pruned and their `copying` and `>f+++++++++` lines must
+  stay readable for the script.
 - **Verification:** `VERIFY` is `changed` (default), `full` or `off`. The owner asked for an
   integrity and completeness check that can be switched off, and that nothing is ever deleted.
 - **Names Windows cannot store:** saved under an accepted name by default
