@@ -1,0 +1,103 @@
+# Example settings. Copy this file to backup.conf and fill in your own values;
+# backup.conf is ignored by git.
+#
+# Settings for backup.sh. This file is Bash: KEY="value" and KEY=("a" "b").
+
+# --- What to back up -------------------------------------------------------
+
+# "name=/absolute/path". Each source lands in latest/<name>/ on the drive.
+# Names: lowercase letters, digits and underscores.
+SOURCES=(
+  "data=/mnt/data"
+  "projects=/mnt/data/apps/projects"
+)
+
+# rsync exclude patterns per source, in an array named EXCLUDE_<name>.
+# A leading / anchors the pattern at that source's root.
+EXCLUDE_data=(
+  # Raw database files; the dump configured below replaces them.
+  "/apps/example/database/"
+  "/apps/example/cache/"
+  # Backed up as the separate source "projects".
+  "/apps/projects/"
+  "/lost+found/"
+)
+
+# These must be mount points, or the run stops before touching the drive.
+REQUIRED_MOUNTS=(
+  "/mnt/data"
+)
+
+# PostgreSQL containers to dump with pg_dumpall: "name=container".
+# Leave empty to skip database dumps.
+DATABASES=(
+  "example=example-postgres"
+)
+
+# Names Windows cannot store (containing < > : " | ? * \ or control
+# characters, ending in a space or dot, or reserved such as NUL):
+#   yes  save the entry under an accepted name; the original name is recorded
+#        and restore.sh puts it back
+#   no   leave the entry out and report it
+RENAME_UNSUPPORTED="yes"
+# Put in place of each character that is not allowed.
+RENAME_REPLACEMENT="_"
+
+# --- The drive -------------------------------------------------------------
+
+# The drive is identified by filesystem UUID (see `sudo blkid`). If
+# DRIVE_UUID is empty, DRIVE_LABEL is used instead. One of them must be set.
+DRIVE_UUID=""
+DRIVE_LABEL=""
+
+MOUNT_POINT="/mnt/backup-drive"
+MOUNT_FSTYPE="ntfs-3g"
+# windows_names makes the driver refuse names Windows cannot open.
+MOUNT_OPTIONS="noatime,windows_names"
+# "yes" unmounts the drive at the end so it can be unplugged.
+UNMOUNT_WHEN_DONE="yes"
+# How often to try, one second apart, if the drive is still busy.
+UNMOUNT_ATTEMPTS=10
+
+# --- Layout on the drive ---------------------------------------------------
+
+BACKUP_DIR_NAME="server-backups"
+LATEST_DIR_NAME="latest"
+LOGS_DIR_NAME="logs"
+# Folder inside latest/ for database dumps and the permissions lists.
+INTERNAL_DIR_NAME="_backup"
+DATABASES_DIR_NAME="databases"
+PERMISSIONS_DIR_NAME="permissions"
+RENAMED_DIR_NAME="renamed"
+# Marks BACKUP_DIR_NAME as belonging to this tool.
+MARKER_FILE_NAME=".homeserver-backup"
+# Passed to date(1). Must start with a digit and be a valid Windows name.
+TIMESTAMP_FORMAT="%Y-%m-%d_%H%M%S"
+# Appended to the run's folder name for copies that failed the checksum and
+# were written again.
+DAMAGED_DIR_SUFFIX="_damaged"
+
+# --- Safety and verification ----------------------------------------------
+
+# After copying, compare source and latest/:
+#   changed  everything by size and time, plus a checksum of files copied
+#            since the last successful check (re-read from the drive)
+#   full     checksum of every file on both sides (slow: reads everything)
+#   off      no comparison; a run in which rsync reports errors then fails
+VERIFY="changed"
+
+# Stop if a run would move more than this many files and folders from
+# latest/ into history, unless started with --allow-deletions. Also the
+# number of further removals tolerated while the copy runs.
+MAX_DELETIONS=500
+
+# Stop if the drive would be left with less free space than this.
+MIN_FREE_GB=50
+
+# --- Local --------------------------------------------------------------
+
+# Scratch space on the server for database dumps and file lists.
+WORK_DIR="/var/tmp"
+LOCK_FILE="/run/lock/homeserver-backup.lock"
+# How many example lines to show when a check fails.
+LOG_SAMPLE_LINES=20

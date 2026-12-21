@@ -34,7 +34,10 @@ Code is written on Windows and moved to the Pi through GitHub (`git pull` on the
   stopped. Raw database folders are not copied. Wiki.js is unused and left out.
 - **Permissions:** files in `latest/` are plain. Owner, group, mode and symlinks are saved in a
   text list so a restore on Linux can re-apply them.
-- **Config:** `backup.conf` next to the script, Bash syntax, sourced. No values in code.
+- **Config:** `backup.conf` next to the script, Bash syntax, sourced. No values in code. It is
+  git-ignored and was removed from the history because it describes the owner's setup; only
+  `backup.conf.example`, with made-up values, is tracked. A new setting goes into the example,
+  and the owner has to add it to the `backup.conf` on the Pi by hand.
 - **Language:** Bash. Runtime dependencies beyond what Raspberry Pi OS ships need a reason.
 - **Docs:** one `README.md`. No other documentation files.
 

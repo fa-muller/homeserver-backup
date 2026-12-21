@@ -4,8 +4,8 @@
 #
 # Usage: sudo ./restore.sh [--overwrite] [--config FILE] BACKUP_DIR SOURCE TARGET_DIR
 #   BACKUP_DIR  the backup folder on the mounted drive, e.g. /mnt/backup-drive/server-backups
-#   SOURCE      a source name from backup.conf, e.g. nvme
-#   TARGET_DIR  where the files go, e.g. /mnt/nvme
+#   SOURCE      a source name from backup.conf, e.g. data
+#   TARGET_DIR  where the files go, e.g. /mnt/data
 
 set -uo pipefail
 export LC_ALL=C
@@ -89,7 +89,7 @@ main() {
 
   ((EUID == 0)) || die "run as root (sudo), to set owners and modes"
   [[ -r $config_file ]] || die "cannot read settings file: $config_file"
-  # shellcheck source=backup.conf
+  # shellcheck source=backup.conf.example
   source "$config_file" || die "settings file has errors: $config_file"
   for setting in "${REQUIRED_SETTINGS[@]}"; do
     declare -p "$setting" &>/dev/null || die "setting $setting is missing in $config_file"

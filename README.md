@@ -9,7 +9,7 @@ machine and the files copied straight out of it.
 ```
 server-backups/
   latest/                 complete current copy, ordinary files
-    nvme/                 one folder per source in backup.conf
+    data/                 one folder per source in backup.conf
     _backup/
       databases/*.sql     PostgreSQL dumps
       permissions/*.list  owners, modes and symlinks of every source entry
@@ -30,10 +30,13 @@ before a given run, look in that run's folder.
 sudo apt install rsync ntfs-3g
 git clone https://github.com/fa-muller/homeserver-backup.git
 cd homeserver-backup
+cp backup.conf.example backup.conf
 ```
 
-Then check `backup.conf`: the sources and exclusions, the database containers, and the drive's
+Then fill in `backup.conf`: the sources and exclusions, the database containers, and the drive's
 UUID (`sudo blkid` with the drive plugged in). Every setting is explained in the file.
+`backup.conf` is ignored by git, so it stays on this machine and `git pull` never changes it. If a
+run reports a missing setting after an update, copy that setting over from `backup.conf.example`.
 
 ## Running a backup
 
@@ -124,10 +127,14 @@ once per source:
 ```bash
 sudo mkdir -p /mnt/backup-drive
 sudo mount -t ntfs-3g -o ro /dev/sdX1 /mnt/backup-drive      # find the device with: sudo blkid
-sudo ./restore.sh /mnt/backup-drive/server-backups nvme /mnt/nvme
-sudo ./restore.sh /mnt/backup-drive/server-backups models /mnt/nvme/docker/homeagent/models
-sudo ./restore.sh /mnt/backup-drive/server-backups volumes /mnt/nvme/docker/data/volumes
+sudo ./restore.sh /mnt/backup-drive/server-backups data /mnt/data
+sudo ./restore.sh /mnt/backup-drive/server-backups projects /mnt/data/apps/projects
 ```
+
+The script reads `backup.conf`. On a new server, take your old one from the backup: if this folder
+lies inside a source, it is in `latest/` under the same path. Otherwise a fresh copy of
+`backup.conf.example` also works, as long as you had not changed the names under "Layout on the
+drive".
 
 It copies the files, checks that they arrived, gives renamed entries their original names
 back, and re-applies owners, modes and symlinks. It only reads the backup. The target folder

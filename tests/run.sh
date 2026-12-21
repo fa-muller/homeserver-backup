@@ -261,13 +261,11 @@ EOF
   printf '1\n' >"$T/db_version"
   install_rsync_hook
 
-  sed -e 's|^  "nvme=/mnt/nvme"|  "data='"$SRC"'/data"\n  "models='"$SRC"'/models"|' \
-    -e '/^  "models=\/mnt\/nvme/d' -e '/^  "volumes=\/mnt\/nvme/d' \
-    -e 's|^EXCLUDE_nvme=|EXCLUDE_data=|' \
-    -e 's|^  "/docker/paperless/db/"|  "/cache/"|' \
-    -e 's|^  "/mnt/nvme"|  "'"$SRC"'"|' \
-    -e 's|^  "immich=immich_postgres"|  "app=fakepg"|' \
-    -e '/^  "paperless=paperless-db"/d' \
+  sed -e 's|^  "data=/mnt/data"|  "data='"$SRC"'/data"\n  "models='"$SRC"'/models"|' \
+    -e '/^  "projects=\/mnt\/data/d' \
+    -e 's|^  "/apps/example/database/"|  "/cache/"|' \
+    -e 's|^  "/mnt/data"|  "'"$SRC"'"|' \
+    -e 's|^  "example=example-postgres"|  "app=fakepg"|' \
     -e 's|^DRIVE_UUID=.*|DRIVE_UUID=""|' \
     -e 's|^DRIVE_LABEL=.*|DRIVE_LABEL="'"$LABEL"'"|' \
     -e 's|^MOUNT_POINT=.*|MOUNT_POINT="'"$MNT"'"|' \
@@ -275,7 +273,7 @@ EOF
     -e 's|^MAX_DELETIONS=.*|MAX_DELETIONS=7|' \
     -e 's|^MIN_FREE_GB=.*|MIN_FREE_GB=0|' \
     -e 's|^LOCK_FILE=.*|LOCK_FILE="'"$T"'/lock"|' \
-    /repo/backup.conf >"$T/backup.conf"
+    /repo/backup.conf.example >"$T/backup.conf"
 }
 
 test_dry_run_on_empty_drive() {

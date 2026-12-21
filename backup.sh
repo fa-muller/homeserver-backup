@@ -220,7 +220,7 @@ parse_args() {
 load_config() {
   local setting
   [[ -r $config_file ]] || die "cannot read settings file: $config_file"
-  # shellcheck source=backup.conf
+  # shellcheck source=backup.conf.example
   source "$config_file" || die "settings file has errors: $config_file"
   for setting in "${REQUIRED_SETTINGS[@]}"; do
     declare -p "$setting" &>/dev/null || die "setting $setting is missing in $config_file"
